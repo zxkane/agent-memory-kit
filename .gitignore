@@ -10,3 +10,7 @@ CLAUDE.local.md
 .env.*
 # Worktrees of the development workflow.
 .worktrees/
+# Claude Code's machine-local state: scheduled tasks and worktrees of its sessions.
+.claude/scheduled_tasks.json
+.claude/scheduled_tasks.lock
+.claude/worktrees/
