@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AwsError } from '../lib/aws.mjs';
 import { ALL_STATUS_WORDS, AWS_OPERATIONS, DOWN_FAILED_STATUSES, DOWN_OK_STATUSES, UP_FAILED_STATUSES, UP_OK_STATUSES } from '../lib/bridge-text.mjs';
@@ -846,4 +846,110 @@ test('the cap still cuts tagged lines', (t) => {
   const kept = out.split('\n').filter((l) => l.startsWith('- ['));
   assert.ok(kept.length > 0 && kept.length < count);
   assert.ok(kept.every((l) => l.includes(' — [work] x')));
+});
+
+// ---- Which index lines are kept when an index does not fit (TC-INDEX-*). Lines of feedback notes come
+// first, then user notes, then everything else; the kept lines are printed in their MEMORY.md order.
+
+// Writes a note with `metadata.type` (none when type is null) and returns its index line. Every line
+// built here has the same length for the same `n`, so a test can size a cap in lines.
+function typedNote(dir, kind, n, type = kind) {
+  const number = String(n).padStart(3, '0');
+  const file = `${kind}-${number}.md`;
+  const meta = type === null ? '' : `metadata:\n  type: ${type}\n`;
+  writeFileSync(join(dir, file), `---\nname: ${file.slice(0, -3)}\ndescription: d\n${meta}---\n\nbody\n`);
+  return `- [${kind} ${number}](${file}) — ${'h'.repeat(40 - 2 * kind.length)}`;
+}
+
+// The cap that leaves room for exactly `lines` index lines of `length` characters below the header and
+// above the footer.
+function capFor(base, repo, lines, length) {
+  const full = buildSessionContext({ ...base, cap: 1e7 });
+  const header = full.slice(0, full.indexOf('Global index:\n') + 'Global index:\n'.length);
+  const footer = `[truncated; full index: ${repo}/global/MEMORY.md]\n`;
+  return header.length + footer.length + lines * (length + 1);
+}
+
+const printedIndex = (out) => indexLines(out, 'Global index:').filter((l) => !l.startsWith('[truncated'));
+
+test('TC-INDEX-001: an index that fits is printed as it is, whatever the types of its notes', (t) => {
+  const { repo, base, writeGlobal } = fixture(t);
+  const dir = join(repo, 'global');
+  const lines = [typedNote(dir, 'project', 1), typedNote(dir, 'feedback', 2), 'Some text that is not an index line', typedNote(dir, 'user', 3)];
+  writeGlobal(`${lines.join('\n')}\n`);
+  const out = buildSessionContext(base);
+  assert.ok(out.endsWith(`Global index:\n${lines.join('\n')}\n`));
+  assert.doesNotMatch(out, /truncated/);
+});
+
+test('TC-INDEX-002: feedback lines written last are kept, the other kept lines are the first ones, in file order', (t) => {
+  const { repo, base, writeGlobal } = fixture(t);
+  const dir = join(repo, 'global');
+  const project = Array.from({ length: 40 }, (_, i) => typedNote(dir, 'project', i));
+  const feedback = [typedNote(dir, 'feedback', 40), typedNote(dir, 'feedback', 41), typedNote(dir, 'feedback', 42)];
+  writeGlobal(`${[...project, ...feedback].join('\n')}\n`);
+  const cap = capFor(base, repo, 10, project[0].length);
+  const out = buildSessionContext({ ...base, cap });
+  assert.ok(out.length <= cap);
+  assert.deepEqual(printedIndex(out), [...project.slice(0, 7), ...feedback]);
+  assert.ok(out.endsWith(`[truncated; full index: ${repo}/global/MEMORY.md]\n`));
+});
+
+test('TC-INDEX-003: user lines come after feedback lines and before every other line', (t) => {
+  const { repo, base, writeGlobal } = fixture(t);
+  const dir = join(repo, 'global');
+  const project = Array.from({ length: 10 }, (_, i) => typedNote(dir, 'project', i));
+  const reference = [typedNote(dir, 'reference', 10)];
+  const user = [typedNote(dir, 'user', 11), typedNote(dir, 'user', 12)];
+  const feedback = [typedNote(dir, 'feedback', 13), typedNote(dir, 'feedback', 14)];
+  writeGlobal(`${[...project, ...user, ...reference, ...feedback].join('\n')}\n`);
+  const length = project[0].length;
+  assert.ok([...reference, ...user, ...feedback].every((l) => l.length === length));
+  assert.deepEqual(printedIndex(buildSessionContext({ ...base, cap: capFor(base, repo, 3, length) })), [user[0], ...feedback]);
+  assert.deepEqual(printedIndex(buildSessionContext({ ...base, cap: capFor(base, repo, 2, length) })), feedback);
+  assert.deepEqual(printedIndex(buildSessionContext({ ...base, cap: capFor(base, repo, 5, length) })), [project[0], ...user, ...feedback]);
+});
+
+test('TC-INDEX-004: a missing note, a note without a type and a line that is not an index line come last', (t) => {
+  const { repo, base, writeGlobal } = fixture(t);
+  const dir = join(repo, 'global');
+  const missing = typedNote(dir, 'missing', 1);
+  rmSync(join(dir, 'missing-001.md'));
+  const untyped = typedNote(dir, 'untyped', 2, null);
+  const odd = typedNote(dir, 'odd', 3, 'feedbackish');
+  const loose = `  ${'t'.repeat(missing.length - 2)}`;
+  const feedback = typedNote(dir, 'feedback', 4);
+  writeGlobal(`${[missing, untyped, odd, loose, feedback].join('\n')}\n`);
+  const out = buildSessionContext({ ...base, cap: capFor(base, repo, 1, feedback.length) });
+  assert.deepEqual(printedIndex(out), [feedback]);
+});
+
+test('TC-INDEX-005: a line that does not fit does not keep shorter later lines out', (t) => {
+  const { repo, base, writeGlobal } = fixture(t);
+  const dir = join(repo, 'global');
+  const short = [typedNote(dir, 'project', 1), typedNote(dir, 'project', 2)];
+  const long = `- [long](long.md) — ${'l'.repeat(500)}`;
+  writeGlobal(`${[long, ...short].join('\n')}\n`);
+  const out = buildSessionContext({ ...base, cap: capFor(base, repo, 2, short[0].length) });
+  assert.deepEqual(printedIndex(out), short);
+});
+
+test('TC-INDEX-006: the Codex and Kiro text keeps feedback lines in both indexes and stays within its budget', (t) => {
+  const { repo, tool, writeProject, writeGlobal } = toolFixture(t);
+  const projectDir = join(repo, 'projects', 'p');
+  const globalDir = join(repo, 'global');
+  const fill = (dir) => Array.from({ length: 150 }, (_, i) => typedNote(dir, 'project', i));
+  const projFeedback = [typedNote(projectDir, 'feedback', 150), typedNote(projectDir, 'user', 151)];
+  const globFeedback = [typedNote(globalDir, 'feedback', 150), typedNote(globalDir, 'user', 151)];
+  writeProject(`${[...fill(projectDir), ...projFeedback].join('\n')}\n`);
+  writeGlobal(`${[...fill(globalDir), ...globFeedback].join('\n')}\n`);
+  const out = buildToolContext(tool);
+  assert.ok(textCost(out) <= TOOL_BUDGET);
+  const proj = indexLines(out, 'Project index', 'Global index').filter((l) => !l.startsWith('[truncated'));
+  const glob = indexLines(out, 'Global index').filter((l) => !l.startsWith('[truncated'));
+  assert.deepEqual(proj.slice(-2), projFeedback);
+  assert.deepEqual(glob.slice(-2), globFeedback);
+  assert.ok(proj.length > 2 && glob.length > 2 && proj.length < 152 && glob.length < 152);
+  assert.ok(out.includes(`[truncated; full index: ${repo}/projects/p/MEMORY.md]\n`));
+  assert.ok(out.includes(`[truncated; full index: ${repo}/global/MEMORY.md]\n`));
 });

@@ -4,11 +4,33 @@ import {
   ALL_STATUS_WORDS, AWS_ERROR_RE, BRIDGE_DOWN_REASONS, FIELD_RE, NOT_USABLE, OWN_ERROR_TEXTS, realIsoTime,
 } from './bridge-text.mjs';
 import { canaryReason } from './canary-text.mjs';
-import { tagIndexLines } from './domains.mjs';
+import { readIndexEntries } from './domains.mjs';
 
 export { BRIDGE_DOWN_REASONS };
 
 const DEFAULT_CAP = 9000;
+
+// The types of notes whose index lines are kept first when an index does not fit, in this order: the
+// person's corrections and rules, then what they told about themselves.
+const KEPT_FIRST = ['feedback', 'user'];
+const keepRank = (type) => (KEPT_FIRST.includes(type) ? KEPT_FIRST.indexOf(type) : KEPT_FIRST.length);
+
+// The lines of `entries` (readIndexEntries) chosen to fit in `room`, with `cost(line)` per line: lines of
+// feedback notes first, then of user notes, then every other line (another type, none, a note that cannot be
+// read, a line that is not an index line); within a rank the earlier line first. A line that does not fit is
+// skipped and the next one tried. The chosen lines keep their MEMORY.md order.
+function keptLines(entries, cost, room) {
+  const order = entries.map((_, i) => i)
+    .sort((a, b) => keepRank(entries[a].type) - keepRank(entries[b].type) || a - b);
+  const kept = new Set();
+  for (const i of order) {
+    const c = cost(entries[i].line);
+    if (c > room) continue;
+    kept.add(i);
+    room -= c;
+  }
+  return entries.filter((_, i) => kept.has(i)).map((e) => e.line);
+}
 
 function readGlobalIndex(repoDir) {
   try {
@@ -222,18 +244,13 @@ export function buildSessionContext({
 
   const rawIndex = readGlobalIndex(repoDir).trimEnd();
   // Tags are added to the text, never to MEMORY.md; the cap below applies to the tagged lines.
-  const index = rawIndex === '' ? '' : tagIndexLines(rawIndex.split('\n'), join(repoDir, 'global')).join('\n');
+  const entries = rawIndex === '' ? [] : readIndexEntries(rawIndex.split('\n'), join(repoDir, 'global'));
+  const index = entries.map((e) => e.line).join('\n');
   if (index === '') return capped(`${header}(empty)\n`, cap);
   if (header.length + index.length + 1 <= cap) return `${header}${index}\n`;
 
   const footer = `[truncated; full index: ${repoDir}/global/MEMORY.md]\n`;
-  let budget = cap - header.length - footer.length;
-  const kept = [];
-  for (const line of index.split('\n')) {
-    if (line.length + 1 > budget) break;
-    kept.push(line);
-    budget -= line.length + 1;
-  }
+  const kept = keptLines(entries, (l) => l.length + 1, cap - header.length - footer.length);
   // When the fixed lines alone are too long, the text is cut to the cap.
   return capped(`${header}${kept.map((l) => `${l}\n`).join('')}${footer}`, cap);
 }
@@ -284,21 +301,17 @@ const NO_PROJECT_REASONS = {
   mismatch: (expected) => `This repository shares its name with another project in shared memory${expected === null ? '' : ` (${safeIdentity(expected)})`}, so it has no project notes.`,
 };
 
-// Lines of `text` that fit in `allowance` cost units, each line counted with its
-// newline. When not all fit, a truncation footer is appended and counted too.
-function fitIndex(lines, path, allowance) {
+// Lines of an index (`readIndexEntries`) that fit in `allowance` cost units, each line counted with its
+// newline. When not all fit, the lines are chosen by keptLines and a truncation footer is appended and
+// counted too.
+function fitIndex(entries, path, allowance) {
   const lineCost = (l) => textCost(l) + 1;
+  const lines = entries.map((e) => e.line);
   if (lines.reduce((sum, l) => sum + lineCost(l), 0) <= allowance) return lines;
   const footer = `[truncated; full index: ${path}]`;
-  let room = allowance - lineCost(footer);
+  const room = allowance - lineCost(footer);
   if (room < 0) return [];
-  const kept = [];
-  for (const line of lines) {
-    if (lineCost(line) > room) break;
-    kept.push(line);
-    room -= lineCost(line);
-  }
-  return [...kept, footer];
+  return [...keptLines(entries, lineCost, room), footer];
 }
 
 // The text a Codex or Kiro session sees at start, ending in a newline. Its textCost never
@@ -331,18 +344,18 @@ export function buildToolContext({
   const sections = [];
   if (project !== null) {
     const projectDir = `${repoDir}/projects/${project}`;
-    sections.push({ title: `Project index (${projectPath}):`, path: projectPath, lines: tagIndexLines(readLines(projectPath), projectDir) });
+    sections.push({ title: `Project index (${projectPath}):`, path: projectPath, entries: readIndexEntries(readLines(projectPath), projectDir) });
   }
-  sections.push({ title: `Global index (${globalPath}):`, path: globalPath, lines: tagIndexLines(readLines(globalPath), `${repoDir}/global`) });
+  sections.push({ title: `Global index (${globalPath}):`, path: globalPath, entries: readIndexEntries(readLines(globalPath), `${repoDir}/global`) });
 
   // Fixed text: everything except index lines (an empty index shows its placeholder).
   const fixedParts = [`${head.join('\n')}\n`];
-  for (const s of sections) fixedParts.push(`${s.title}\n`, ...(s.lines.length === 0 ? ['(empty)\n'] : []));
+  for (const s of sections) fixedParts.push(`${s.title}\n`, ...(s.entries.length === 0 ? ['(empty)\n'] : []));
   const fixed = fixedParts.join('');
   const left = budget - textCost(fixed);
   if (left < 0) return cutToBudget(fixed, budget);
 
-  const fullCost = (s) => s.lines.reduce((sum, l) => sum + textCost(l) + 1, 0);
+  const fullCost = (s) => s.entries.reduce((sum, e) => sum + textCost(e.line) + 1, 0);
   const share = Math.floor(left / 2);
   const allowance = sections.map(() => share);
   if (sections.length === 2) {
@@ -355,8 +368,8 @@ export function buildToolContext({
   const out = [`${head.join('\n')}\n`];
   sections.forEach((s, i) => {
     out.push(`${s.title}\n`);
-    if (s.lines.length === 0) out.push('(empty)\n');
-    else out.push(...fitIndex(s.lines, s.path, allowance[i]).map((l) => `${l}\n`));
+    if (s.entries.length === 0) out.push('(empty)\n');
+    else out.push(...fitIndex(s.entries, s.path, allowance[i]).map((l) => `${l}\n`));
   });
   return out.join('');
 }

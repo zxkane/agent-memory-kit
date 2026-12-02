@@ -2,7 +2,7 @@
 // Its imports are node built-ins and kit modules that have no side effects at import and load no AWS
 // code, so that the session-start hook may use it.
 import { join } from 'node:path';
-import { AGENT_RE, INDEX, NOTE_NAME_RE, PROJECT_RE, unquote } from './notes.mjs';
+import { AGENT_RE, INDEX, NOTE_NAME_RE, PROJECT_RE, parseNote, unquote } from './notes.mjs';
 import { readRegular } from './workdir.mjs';
 
 export const LABELS = Object.freeze(['work', 'personal', 'general']);
@@ -190,10 +190,18 @@ export function tagLine(line, label) {
 // not a regular file such as a FIFO, or over MAX_NOTE_BYTES) counts as unlabeled, as a note without a label does
 // in the memory API: its line gets no tag, and a run of tags written there is removed.
 export function tagIndexLines(lines, dir) {
+  return readIndexEntries(lines, dir).map(entry => entry.line);
+}
+
+// tagIndexLines, with the `metadata.type` of each linked note read in the same pass (by parseNote's rules):
+// `{ line, type }`. The type is null for a line that is not an index line, a note that cannot be read and a
+// note without one.
+export function readIndexEntries(lines, dir) {
   return lines.map(line => {
     const file = linkedFile(line);
-    if (file === null) return line;
+    if (file === null) return { line, type: null };
     const note = readText(join(dir, file), MAX_NOTE_BYTES);
-    return tagLine(line, note === null ? null : readDomain(note));
+    if (note === null) return { line: tagLine(line, null), type: null };
+    return { line: tagLine(line, readDomain(note)), type: parseNote(note).type };
   });
 }
