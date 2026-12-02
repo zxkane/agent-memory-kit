@@ -7,6 +7,7 @@ import test from 'node:test';
 import { parseNote } from '../lib/notes.mjs';
 import {
   LABELS, readDomain, setDomain, parseDomains, scopeDefault, readLabelInputs, linkedFile, tagLine, tagIndexLines,
+  readIndexEntries,
 } from '../lib/domains.mjs';
 
 const NOTE = '---\nname: a\ndescription: d\nmetadata:\n  type: project\n  originSessionId: x\n---\n\nbody\n';
@@ -387,6 +388,25 @@ test('tagIndexLines reads each linked note of the folder', t => {
   assert.deepEqual(tagIndexLines(lines, dir), [
     '# Index', '- [A](a.md) — [work] about a', '- [B](b.md) — about b', '- [C](c.md) — about c', '- [D](d.md) — about d',
   ]);
+});
+
+test('readIndexEntries gives the tagged line and the metadata.type of its note, null where there is none', t => {
+  const dir = tmp(t);
+  writeFileSync(join(dir, 'a.md'), NOTE.replace('type: project', 'type: feedback').replace('  originSessionId: x', '  domain: work'));
+  writeFileSync(join(dir, 'b.md'), NOTE.replace('  type: project\n', ''));
+  // A type outside metadata is not read, as parseNote does not read it.
+  writeFileSync(join(dir, 'e.md'), '---\nname: e\ndescription: d\ntype: user\n---\n\nbody\n');
+  mkdirSync(join(dir, 'd.md'));
+  const lines = ['# Index', '- [A](a.md) — about a', '- [B](b.md) — about b', '- [C](c.md) — about c', '- [D](d.md) — about d', '- [E](e.md) — about e'];
+  assert.deepEqual(readIndexEntries(lines, dir), [
+    { line: '# Index', type: null },
+    { line: '- [A](a.md) — [work] about a', type: 'feedback' },
+    { line: '- [B](b.md) — about b', type: null },
+    { line: '- [C](c.md) — about c', type: null },
+    { line: '- [D](d.md) — about d', type: null },
+    { line: '- [E](e.md) — about e', type: null },
+  ]);
+  assert.deepEqual(readIndexEntries(lines, dir).map(e => e.line), tagIndexLines(lines, dir));
 });
 
 test('tagIndexLines takes a note it may not read as unlabeled', t => {
