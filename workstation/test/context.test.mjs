@@ -918,10 +918,12 @@ test('TC-INDEX-004: a missing note, a note without a type and a line that is not
   const untyped = typedNote(dir, 'untyped', 2, null);
   const odd = typedNote(dir, 'odd', 3, 'feedbackish');
   const loose = `  ${'t'.repeat(missing.length - 2)}`;
-  const feedback = typedNote(dir, 'feedback', 4);
-  writeGlobal(`${[missing, untyped, odd, loose, feedback].join('\n')}\n`);
-  const out = buildSessionContext({ ...base, cap: capFor(base, repo, 1, feedback.length) });
-  assert.deepEqual(printedIndex(out), [feedback]);
+  const user = typedNote(dir, 'user', 4);
+  const feedback = typedNote(dir, 'feedback', 5);
+  writeGlobal(`${[missing, untyped, odd, loose, user, feedback].join('\n')}\n`);
+  assert.ok([untyped, odd, loose, user].every((l) => l.length === feedback.length));
+  const out = buildSessionContext({ ...base, cap: capFor(base, repo, 2, feedback.length) });
+  assert.deepEqual(printedIndex(out), [user, feedback]);
 });
 
 test('TC-INDEX-005: a line that does not fit does not keep shorter later lines out', (t) => {
