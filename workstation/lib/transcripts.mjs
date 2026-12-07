@@ -1,6 +1,6 @@
 // Finds a project's conversation transcripts and builds a bounded text digest of them. Each tool
 // has a reader of its own with one result shape, { interactive, wroteMemory, firstAt, lastAt,
-// turns }: Claude Code (the conversation files of the folders linked to the project) and Codex (the
+// turns, failureRuns }: Claude Code (the conversation files of the folders linked to the project) and Codex (the
 // session files whose directory lies in the project's repository).
 import { closeSync, createReadStream, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -75,10 +75,90 @@ function writesMemory(content, repoDir) {
   });
 }
 
-// Streams one Claude Code transcript file (JSON Lines) and keeps what the person and the agent said.
+// A tool that failed this many times in a row in a session is a failure run.
+export const FAILURE_RUN_MIN = 3;
+const FAILURE_ERROR_CHARS = 200;
+const FAILURE_INPUT_CHARS = 300;
+// What a run keeps of an error and an input until the digest redacts and cuts them: far more than
+// the digest shows, so that a secret is still whole when it is redacted.
+const FAILURE_RAW_CHARS = 4000;
+// The most failure runs a session keeps, the newest.
+const MAX_FAILURE_RUNS = 200;
+const TOOL_ERROR_TAG_RE = /<\/?tool_use_error>/g;
+const EXIT_CODE_RE = /^Exit code \d+$/;
+
+// The first line of a tool's error that says something: after `Exit code <n>`, the line that follows.
+function errorLine(content) {
+  const raw = typeof content === 'string' ? content : textOf(content);
+  const lines = raw.replace(REMINDER_RE, '').replace(TOOL_ERROR_TAG_RE, '').split('\n').map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 0) return '';
+  return EXIT_CODE_RE.test(lines[0]) && lines.length > 1 ? `${lines[0]}: ${lines[1]}` : lines[0];
+}
+
+// What a tool call was given: its command, or its input as JSON.
+function inputText(input) {
+  if (typeof input?.command === 'string') return input.command;
+  try {
+    return JSON.stringify(input ?? null);
+  } catch {
+    return '';
+  }
+}
+
+// Follows the tool calls of a session: a call is matched to its result by `tool_use_id`; a result
+// marked `is_error` adds to its tool's run of failures, a result without that ends the run. A run of
+// at least FAILURE_RUN_MIN failures becomes `{ tool, failures, error, worked, at }`: the first error's
+// line, the input of the call that then worked (null when none did), both not yet redacted or cut
+// (failuresSection does both), and the time it ended.
+function failureTracker() {
+  const calls = new Map();
+  const streaks = new Map();
+  const runs = [];
+  const close = (tool, worked, at) => {
+    const s = streaks.get(tool);
+    streaks.delete(tool);
+    if (s && s.count >= FAILURE_RUN_MIN) {
+      runs.push({ tool, failures: s.count, error: s.error.slice(0, FAILURE_RAW_CHARS), worked: worked === null ? null : worked.slice(0, FAILURE_RAW_CHARS), at });
+      if (runs.length > MAX_FAILURE_RUNS) runs.shift();
+    }
+  };
+  return {
+    called(content) {
+      if (!Array.isArray(content)) return;
+      for (const b of content) {
+        if (b?.type === 'tool_use' && typeof b.id === 'string' && typeof b.name === 'string') calls.set(b.id, { tool: b.name, input: b.input });
+      }
+    },
+    answered(content, at) {
+      if (!Array.isArray(content)) return;
+      for (const b of content) {
+        const call = b?.type === 'tool_result' && typeof b.tool_use_id === 'string' ? calls.get(b.tool_use_id) : undefined;
+        if (!call) continue;
+        calls.delete(b.tool_use_id);
+        if (b.is_error === true) {
+          const s = streaks.get(call.tool) ?? { count: 0, error: '', at: null };
+          if (s.count === 0) s.error = errorLine(b.content);
+          s.count += 1;
+          s.at = at;
+          streaks.set(call.tool, s);
+        } else {
+          close(call.tool, inputText(call.input), at);
+        }
+      }
+    },
+    done() {
+      for (const [tool, s] of [...streaks]) close(tool, null, s.at);
+      return runs;
+    },
+  };
+}
+
+// Streams one Claude Code transcript file (JSON Lines) and keeps what the person and the agent said,
+// and the runs of failed tool calls (`failureRuns`, see failureTracker).
 // `parse` is a seam for tests that count how many lines are parsed.
 export async function readClaudeSession(file, repoDir, parse = JSON.parse) {
-  const out = { interactive: false, wroteMemory: false, firstAt: null, lastAt: null, turns: [] };
+  const out = { interactive: false, wroteMemory: false, firstAt: null, lastAt: null, turns: [], failureRuns: [] };
+  const failures = failureTracker();
   let typed = false;
   let anyPromptSource = false;
   let records = 0;
@@ -106,15 +186,20 @@ export async function readClaudeSession(file, repoDir, parse = JSON.parse) {
       const hasSource = rec.promptSource !== undefined;
       if (hasSource) anyPromptSource = true;
       if (rec.promptSource === 'typed') typed = true;
-      if (Array.isArray(content) && content.some((b) => b && b.type === 'tool_result')) continue;
+      if (Array.isArray(content) && content.some((b) => b && b.type === 'tool_result')) {
+        failures.answered(content, at);
+        continue;
+      }
       if (hasSource && rec.promptSource !== 'typed') continue;
       text = textOf(content).replace(REMINDER_RE, '').trim();
     } else {
       if (writesMemory(content, repoDir)) out.wroteMemory = true;
+      failures.called(content);
       text = textOf(content).trim();
     }
     if (text) out.turns.push({ role: rec.type === 'user' ? 'user' : 'agent', at, text });
   }
+  out.failureRuns = failures.done();
   out.interactive = anyPromptSource ? typed : records > 0 && cliRecords > records / 2;
   return out;
 }
@@ -177,7 +262,7 @@ function changePaths(changes) {
 
 // Reads one Codex session file. Same result shape as readClaudeSession; `parse` is the same seam.
 export async function readCodexSession(file, repoDir, parse = JSON.parse) {
-  const out = { interactive: false, wroteMemory: false, firstAt: null, lastAt: null, turns: [] };
+  const out = { interactive: false, wroteMemory: false, firstAt: null, lastAt: null, turns: [], failureRuns: [] };
   let meta = null;
   // Where a forked thread's own history begins; the records before it are its parent's.
   let ownFrom = null;
@@ -321,9 +406,37 @@ function fitBytes(text, limit) {
 // and is at or before it was digested by an earlier run. A turn without a time is kept. The
 // session's first and last times are those of the turns kept.
 function inWindow(session, since) {
-  const turns = session.turns.filter((turn) => turn.at === null || !(Date.parse(turn.at) <= since));
+  const after = (at) => at === null || !(Date.parse(at) <= since);
+  const turns = session.turns.filter((turn) => after(turn.at));
   const times = turns.map((turn) => turn.at).filter((at) => at !== null).sort();
-  return { ...session, turns, firstAt: times[0] ?? null, lastAt: times.at(-1) ?? null };
+  const failureRuns = (session.failureRuns ?? []).filter((run) => after(run.at));
+  return { ...session, turns, failureRuns, firstAt: times[0] ?? null, lastAt: times.at(-1) ?? null };
+}
+
+// The bytes the section of repeated tool failures may take, on top of the conversation text.
+export const FAILURES_MAX_BYTES = 8000;
+export const FAILURES_HEADING = `=== Repeated tool failures: a tool that failed ${FAILURE_RUN_MIN} or more times in a row in a session ===\n`;
+
+// The section of repeated tool failures: one line per run, newest session first, each error and
+// input redacted as the conversation text is and then cut; lines that no longer fit
+// FAILURES_MAX_BYTES (with the heading and the closing blank line) are left out.
+const oneLine = (text) => text.replace(/\s+/g, ' ').trim();
+function failuresSection(sessions) {
+  const lines = [];
+  let used = bytes(FAILURES_HEADING) + 1;
+  let total = 0;
+  for (const { entry, session } of sessions) {
+    for (const run of session.failureRuns ?? []) {
+      total += 1;
+      const worked = run.worked === null ? 'no later call of it worked' : `then this worked: ${cut(redact(oneLine(run.worked)), FAILURE_INPUT_CHARS)}`;
+      const line = `${TOOL_NAMES[entry.tool]} session ${sessionLabel(entry.tool, entry.file)}${run.at ? ` (${run.at})` : ''}: ${run.tool} failed ${run.failures} times; first error: ${cut(redact(oneLine(run.error)), FAILURE_ERROR_CHARS)}; ${worked}\n`;
+      if (used + bytes(line) > FAILURES_MAX_BYTES) continue;
+      used += bytes(line);
+      lines.push(line);
+    }
+  }
+  if (lines.length === 0) return { text: '', runs: 0, runsLeftOut: total };
+  return { text: `${FAILURES_HEADING}${lines.join('')}\n`, runs: lines.length, runsLeftOut: total - lines.length };
 }
 
 const CUT_END = '[cut]\n\n';
@@ -363,8 +476,11 @@ function leastBytes(item, floor) {
 // first, so that what a small session does not need goes to the larger ones. A session that does not
 // get all it needs keeps its newest turns (in their order); when not even its newest turn fits, that
 // turn is cut. `truncated` says that anything was cut or left out; `sessionsLeftOut` counts the
-// qualifying sessions of which nothing reached the digest.
-export async function buildDigest({ files, repoDir, maxBytes, perTurnChars = 2000, since = null }) {
+// qualifying sessions of which nothing reached the digest. With `toolFailures`, the digest ends with
+// the section of repeated tool failures of the qualifying sessions (failuresSection), which takes
+// at most FAILURES_MAX_BYTES on top of `maxBytes` and never changes the conversation text:
+// `failureRuns` counts its lines, `failureRunsLeftOut` the runs that did not fit.
+export async function buildDigest({ files, repoDir, maxBytes, perTurnChars = 2000, since = null, toolFailures = false }) {
   const sessions = [];
   for (const entry of files) {
     const read = READERS[entry.tool];
@@ -406,9 +522,14 @@ export async function buildDigest({ files, repoDir, maxBytes, perTurnChars = 200
     item.text = item.whole ? item.header + item.blocks.join('') : newestTurns(item, item.least + share);
     room -= bytes(item.text) - item.least;
   }
-  const text = placed.map((item) => item.text).join('');
+  const conversation = placed.map((item) => item.text).join('');
   const truncated = placed.length < items.length || placed.some((item) => !item.whole);
-  return { text, sessions: placed.length, truncated, sessionsLeftOut: items.length - placed.length };
+  // The section of repeated tool failures follows the conversation text, in a room of its own.
+  const failures = toolFailures ? failuresSection(sessions) : { text: '', runs: 0, runsLeftOut: 0 };
+  return {
+    text: conversation + failures.text, conversationBytes: bytes(conversation), sessions: placed.length, truncated,
+    sessionsLeftOut: items.length - placed.length, failureRuns: failures.runs, failureRunsLeftOut: failures.runsLeftOut,
+  };
 }
 
 // Top-level *.jsonl files in the Claude Code folders that changed after sinceMs.

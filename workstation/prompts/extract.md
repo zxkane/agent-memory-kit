@@ -20,6 +20,7 @@ Notes:
   ---
 - Write current understanding in plain statements ("Integration tests need FOO=1"), not the story of a session. Use absolute dates; the digest gives each message's date.
 - Link related notes with [[name]].
+- {{digest}} may end with a section "Repeated tool failures": a tool that failed several times in a row in one session, its first error, and the call of it that then worked. Write a note from such a run only when it shows a lasting rule about the environment or a tool, that is what to do instead ("the push hook refuses a compound command; run one command per call"). Never for a typo, a test that failed while code was being written, or a passing network or service error. Add it to an existing note on that tool or environment rather than creating a new one.
 - You cannot delete files, so do not create working files: write only notes and MEMORY.md. This pass does not retire notes; a later pass tidies the folder.
 
 Changing nothing is the right result when the conversations add nothing lasting.

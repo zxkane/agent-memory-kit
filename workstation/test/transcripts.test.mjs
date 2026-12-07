@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  buildDigest, codexProjectSessions, projectSessionDirs, readClaudeSession, readCodexSession, sessionFilesSince,
+  FAILURES_HEADING, FAILURES_MAX_BYTES, buildDigest, codexProjectSessions, projectSessionDirs, readClaudeSession, readCodexSession, sessionFilesSince,
 } from '../lib/transcripts.mjs';
 import { isolateGit, sh, tempDir } from './helpers.mjs';
 
@@ -181,7 +181,7 @@ test('an oversized newest turn is cut further so header and one turn fit', async
 test('when not even the header fits the digest is empty and truncated', async (t) => {
   const file = sessionFile(tempDir(t), 'aaaaaaaa.jsonl', '2026-11-09T00:00:00Z');
   assert.deepEqual(await buildDigest({ files: claude(file), repoDir: REPO, maxBytes: 5 }),
-    { text: '', sessions: 0, truncated: true, sessionsLeftOut: 1 });
+    { text: '', conversationBytes: 0, sessions: 0, truncated: true, sessionsLeftOut: 1, failureRuns: 0, failureRunsLeftOut: 0 });
 });
 
 function sessionFile(dir, name, lastAt, text = 'hello') {
@@ -407,7 +407,7 @@ test('a session whose turns all lie before the window is not a session for this 
   const file = join(tempDir(t), 'oooooooo.jsonl');
   writeJsonl(file, [user('old', { promptSource: 'typed', timestamp: '2026-11-01T00:00:00Z' }), agent('reply', { timestamp: '2026-11-01T00:00:05Z' })]);
   assert.deepEqual(await buildDigest({ files: claude(file), repoDir: REPO, maxBytes: 100000, since }),
-    { text: '', sessions: 0, truncated: false, sessionsLeftOut: 0 });
+    { text: '', conversationBytes: 0, sessions: 0, truncated: false, sessionsLeftOut: 0, failureRuns: 0, failureRunsLeftOut: 0 });
 });
 
 test('buildDigest includes a first session that alone is too large, keeping its newest turns', async (t) => {
@@ -429,9 +429,9 @@ test('buildDigest with nothing qualifying returns an empty digest', async (t) =>
   const headless = join(dir, 'h.jsonl');
   writeJsonl(headless, [user('batch', { promptSource: 'sdk' }), agent('result')]);
   assert.deepEqual(await buildDigest({ files: claude(headless), repoDir: REPO, maxBytes: 1000 }),
-    { text: '', sessions: 0, truncated: false, sessionsLeftOut: 0 });
+    { text: '', conversationBytes: 0, sessions: 0, truncated: false, sessionsLeftOut: 0, failureRuns: 0, failureRunsLeftOut: 0 });
   assert.deepEqual(await buildDigest({ files: claude(), repoDir: REPO, maxBytes: 1000 }),
-    { text: '', sessions: 0, truncated: false, sessionsLeftOut: 0 });
+    { text: '', conversationBytes: 0, sessions: 0, truncated: false, sessionsLeftOut: 0, failureRuns: 0, failureRunsLeftOut: 0 });
 });
 
 test('projectSessionDirs lists every folder linked to a project and ignores the rest', (t) => {
@@ -820,4 +820,149 @@ test('only regular rollout files in the date folders, written after the bound, a
   assert.equal(codexProjectSessions(f.config, { sinceMs: 0, projects: [] }).size, 0);
   rmSync(f.codexDir, { recursive: true });
   assert.equal(codexProjectSessions(f.config, { sinceMs: 0, projects: ['app'] }).size, 0);
+});
+
+// ---- Repeated tool failures (TC-FAIL-*) ----
+
+// A tool call of the agent and its result, `ok: false` marking the result as an error.
+const call = (id, name, input, at) => agent([{ type: 'tool_use', id, name, input }], { timestamp: at });
+const result = (id, content, { ok = true, at } = {}) => ({
+  type: 'user', timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, ...(ok ? {} : { is_error: true }) }] },
+});
+const minute = (m) => `2026-11-10T10:${String(m).padStart(2, '0')}:00Z`;
+// A session typed by a person in which `tool` fails `failures` times and then, with `worked`, works.
+function failingSession(file, { tool = 'Bash', failures = 3, worked = { command: 'git -C /x push origin a:b' }, error = 'Exit code 1\nBLOCKED - push to main', extra = [] } = {}) {
+  const records = [user('push the branch', { promptSource: 'typed', timestamp: minute(0) })];
+  for (let i = 0; i < failures; i++) {
+    records.push(call(`f${i}`, tool, { command: `git push attempt ${i}` }, minute(1 + 2 * i)), result(`f${i}`, i === 0 ? error : 'later error', { ok: false, at: minute(2 + 2 * i) }));
+  }
+  if (worked) records.push(call('ok', tool, worked, minute(30)), result('ok', 'pushed', { at: minute(31) }));
+  records.push(...extra, agent('Pushed.', { timestamp: minute(32) }));
+  writeJsonl(file, records);
+}
+
+test('TC-FAIL-001: three failed calls of one tool and a later success make one entry in the digest', async (t) => {
+  const file = join(tempDir(t), 'abcdef12-s.jsonl');
+  failingSession(file);
+  const s = await readClaudeSession(file, REPO);
+  assert.deepEqual(s.failureRuns, [{ tool: 'Bash', failures: 3, error: 'Exit code 1: BLOCKED - push to main', worked: 'git -C /x push origin a:b', at: minute(31) }]);
+  assert.ok(!s.turns.some((turn) => turn.text.includes('BLOCKED')), 'tool results are still not conversation turns');
+  const d = await buildDigest({ files: claude(file), repoDir: REPO, maxBytes: 100000, toolFailures: true });
+  assert.ok(d.text.endsWith([
+    FAILURES_HEADING.trimEnd(),
+    `Claude Code session abcdef12 (${minute(31)}): Bash failed 3 times; first error: Exit code 1: BLOCKED - push to main; then this worked: git -C /x push origin a:b`,
+    '', '',
+  ].join('\n')), d.text);
+  assert.equal(d.failureRuns, 1);
+  assert.equal(d.failureRunsLeftOut, 0);
+  // A run that never worked, and one of another tool with its input as JSON, error tags removed.
+  const never = join(tempDir(t), 'never.jsonl');
+  failingSession(never, { tool: 'Edit', failures: 4, worked: null, error: '<tool_use_error>String to replace not found in file.</tool_use_error>' });
+  assert.deepEqual((await readClaudeSession(never, REPO)).failureRuns, [
+    { tool: 'Edit', failures: 4, error: 'String to replace not found in file.', worked: null, at: minute(8) },
+  ]);
+  const edit = join(tempDir(t), 'edit.jsonl');
+  failingSession(edit, { tool: 'Edit', worked: { file_path: '/x/a.md', old_string: 'a' } });
+  assert.equal((await readClaudeSession(edit, REPO)).failureRuns[0].worked, '{"file_path":"/x/a.md","old_string":"a"}');
+});
+
+test('TC-FAIL-002: two failures, or failures that a success of the same tool interrupts, make no entry', async (t) => {
+  const file = join(tempDir(t), 's.jsonl');
+  failingSession(file, { failures: 2 });
+  assert.deepEqual((await readClaudeSession(file, REPO)).failureRuns, []);
+  // Fail, fail, work, fail: never three in a row. Another tool working in between does not reset the run.
+  const mixed = join(tempDir(t), 'mixed.jsonl');
+  writeJsonl(mixed, [
+    user('go', { promptSource: 'typed', timestamp: minute(0) }),
+    call('a', 'Bash', { command: 'a' }, minute(1)), result('a', 'e', { ok: false, at: minute(1) }),
+    call('b', 'Bash', { command: 'b' }, minute(2)), result('b', 'e', { ok: false, at: minute(2) }),
+    call('c', 'Bash', { command: 'c' }, minute(3)), result('c', 'fine', { at: minute(3) }),
+    call('d', 'Bash', { command: 'd' }, minute(4)), result('d', 'e', { ok: false, at: minute(4) }),
+    call('r', 'Read', { file_path: '/x' }, minute(5)), result('r', 'text', { at: minute(5) }),
+    call('e', 'Bash', { command: 'e' }, minute(6)), result('e', 'e', { ok: false, at: minute(6) }),
+    call('g', 'Bash', { command: 'g' }, minute(7)), result('g', 'e', { ok: false, at: minute(7) }),
+    call('h', 'Bash', { command: 'h' }, minute(8)), result('h', 'ok', { at: minute(8) }),
+    // A result without its call is ignored.
+    result('unknown', 'e', { ok: false, at: minute(9) }),
+  ]);
+  assert.deepEqual((await readClaudeSession(mixed, REPO)).failureRuns.map((r) => [r.tool, r.failures, r.worked]), [['Bash', 3, 'h']]);
+});
+
+test('TC-FAIL-003: an error or an input that holds a secret-like value is redacted', async (t) => {
+  const key = `${'AKIA'}${'ABCDEFGHIJKLMNOP'}`;
+  const file = join(tempDir(t), 's.jsonl');
+  failingSession(file, { error: `denied for ${key}`, worked: { command: `aws configure set key ${key}` } });
+  const d = await buildDigest({ files: claude(file), repoDir: REPO, maxBytes: 100000, toolFailures: true });
+  assert.ok(!d.text.includes(key));
+  assert.match(d.text, /Bash failed 3 times; first error: \[redacted\]; then this worked: \[redacted\]$/m);
+});
+
+test('TC-FAIL-004: switched off, or past its own room, the section never changes the conversation text', async (t) => {
+  const dir = tempDir(t);
+  const file = join(dir, 's.jsonl');
+  failingSession(file);
+  const off = await buildDigest({ files: claude(file), repoDir: REPO, maxBytes: 100000 });
+  const on = await buildDigest({ files: claude(file), repoDir: REPO, maxBytes: 100000, toolFailures: true });
+  assert.ok(!off.text.includes(FAILURES_HEADING));
+  assert.equal(on.text.slice(0, off.text.length), off.text);
+  assert.deepEqual([off.failureRuns, off.truncated, on.truncated, on.sessions], [0, false, false, 1]);
+  // A small conversation room is not shared with the section.
+  const small = await buildDigest({ files: claude(file), repoDir: REPO, maxBytes: 200, toolFailures: true });
+  const smallOff = await buildDigest({ files: claude(file), repoDir: REPO, maxBytes: 200 });
+  assert.ok(small.text.startsWith(smallOff.text) && small.text.includes(FAILURES_HEADING));
+  // Many runs: the section stops at its room, counts what it left out, and the conversation stays.
+  const files = [];
+  for (let i = 0; i < 40; i++) {
+    const f = join(dir, `${String(i).padStart(8, '0')}-many.jsonl`);
+    failingSession(f, { error: `Exit code 1\n${'x'.repeat(150)} ${i}`, worked: { command: `${'y'.repeat(250)} ${i}` } });
+    files.push(f);
+  }
+  const many = await buildDigest({ files: claude(...files), repoDir: REPO, maxBytes: 1000000, toolFailures: true });
+  const manyOff = await buildDigest({ files: claude(...files), repoDir: REPO, maxBytes: 1000000 });
+  assert.equal(many.text.slice(0, manyOff.text.length), manyOff.text);
+  const section = many.text.slice(manyOff.text.length);
+  assert.ok(Buffer.byteLength(section) <= FAILURES_MAX_BYTES, String(Buffer.byteLength(section)));
+  assert.equal(many.conversationBytes, Buffer.byteLength(manyOff.text));
+  assert.ok(many.failureRuns > 0 && many.failureRunsLeftOut > 0 && many.failureRuns + many.failureRunsLeftOut === 40);
+});
+
+test('TC-FAIL-003: a secret is redacted before the input is cut, so no part of it reaches the digest', async (t) => {
+  const token = `ghp_${'a1B2'.repeat(9)}`;
+  const file = join(tempDir(t), 's.jsonl');
+  failingSession(file, { error: `${'e'.repeat(190)} ${token}`, worked: { command: `${'x'.repeat(280)} GITHUB_TOKEN=${token}` } });
+  const d = await buildDigest({ files: claude(file), repoDir: REPO, maxBytes: 100000, toolFailures: true });
+  assert.ok(!d.text.includes('ghp_') && !d.text.includes('a1B2'), d.text);
+  assert.match(d.text, /first error: \[redacted\]; then this worked: \[redacted\]$/m);
+});
+
+test('a session keeps its newest failure runs, so a window late in a long session still sees its own', async (t) => {
+  const records = [user('go', { promptSource: 'typed', timestamp: '2026-11-01T00:00:00Z' })];
+  const at = (i) => new Date(Date.parse('2026-11-01T00:00:00Z') + i * 60000).toISOString();
+  for (let i = 0; i < 250; i++) {
+    for (let k = 0; k < 3; k++) records.push(call(`f${i}-${k}`, 'Bash', { command: `c${i}` }, at(i)), result(`f${i}-${k}`, 'e', { ok: false, at: at(i) }));
+    records.push(call(`ok${i}`, 'Bash', { command: `worked ${i}` }, at(i)), result(`ok${i}`, 'ok', { at: at(i) }));
+  }
+  records.push(user('late', { promptSource: 'typed', timestamp: at(300) }));
+  const file = join(tempDir(t), 's.jsonl');
+  writeJsonl(file, records);
+  const runs = (await readClaudeSession(file, REPO)).failureRuns;
+  assert.equal(runs.length, 200);
+  assert.equal(runs.at(-1).worked, 'worked 249');
+  const d = await buildDigest({ files: claude(file), repoDir: REPO, maxBytes: 100000, toolFailures: true, since: Date.parse(at(248)) });
+  assert.equal(d.failureRuns, 1);
+  assert.match(d.text, /then this worked: worked 249$/m);
+});
+
+test('failure runs at or before the window start are left out with the turns', async (t) => {
+  const file = join(tempDir(t), 's.jsonl');
+  failingSession(file);
+  const d = await buildDigest({ files: claude(file), repoDir: REPO, maxBytes: 100000, toolFailures: true, since: Date.parse(minute(31)) });
+  assert.equal(d.failureRuns, 0);
+  assert.equal((await buildDigest({ files: claude(file), repoDir: REPO, maxBytes: 100000, toolFailures: true, since: Date.parse(minute(20)) })).failureRuns, 1);
+});
+
+test('a Codex session has no failure runs', async (t) => {
+  const file = join(tempDir(t), 'rollout-x.jsonl');
+  writeJsonl(file, [{ type: 'session_meta', payload: { id: 'x', cwd: '/x', source: 'cli' } }]);
+  assert.deepEqual((await readCodexSession(file, REPO)).failureRuns, []);
 });

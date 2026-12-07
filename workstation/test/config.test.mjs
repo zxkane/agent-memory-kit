@@ -97,7 +97,7 @@ test('consolidate block is returned with given values', (t) => {
   const block = {
     command: '/usr/local/bin/model', model: 'big-model', env: { FOO_BAR: 'x' },
     extract: 'Mon *-*-* 03:00:00', organize: 'Sun *-*-* 04:30', maxProjects: 7,
-    maxTranscriptBytes: 50000, maxTurns: 10, maxBudgetUsd: 1.5, timeoutMinutes: 12,
+    maxTranscriptBytes: 50000, maxTurns: 10, maxBudgetUsd: 1.5, timeoutMinutes: 12, extractToolFailures: false,
   };
   write({ ...BASE, consolidate: block });
   assert.deepEqual(loadConfig(env).consolidate, { ...block, agents: null, label: null });
@@ -108,8 +108,19 @@ test('consolidate defaults are filled', (t) => {
   write({ ...BASE, consolidate: { command: '/bin/m', model: 'm1' } });
   assert.deepEqual(loadConfig(env).consolidate, {
     command: '/bin/m', model: 'm1', env: {}, extract: null, organize: null,
-    maxProjects: 5, maxTranscriptBytes: 200000, maxTurns: 200, maxBudgetUsd: 5, timeoutMinutes: 30, agents: null, label: null,
+    maxProjects: 5, maxTranscriptBytes: 200000, maxTurns: 200, maxBudgetUsd: 5, timeoutMinutes: 30, extractToolFailures: true,
+    agents: null, label: null,
   });
+});
+
+test('extractToolFailures must be true or false', (t) => {
+  const { env, write } = setup(t);
+  for (const value of ['yes', 1, 'false']) {
+    write({ ...BASE, consolidate: { command: '/bin/m', model: 'm1', extractToolFailures: value } });
+    const cfg = loadConfig(env);
+    assert.equal(cfg.consolidate, null, String(value));
+    assert.equal(cfg.consolidateProblem, 'extractToolFailures');
+  }
 });
 
 test('an invalid consolidate block gives null without disabling the config', (t) => {
@@ -215,7 +226,7 @@ test('item 4: a key the consolidate block does not know makes it invalid, naming
   }
   const every = {
     command: '/bin/m', model: 'm1', env: { A_B: 'x' }, extract: 'Sat *-*-* 03:00', organize: 'Sun *-*-* 04:30',
-    maxProjects: 2, maxTranscriptBytes: 20000, maxTurns: 20, maxBudgetUsd: 2, timeoutMinutes: 20,
+    maxProjects: 2, maxTranscriptBytes: 20000, maxTurns: 20, maxBudgetUsd: 2, timeoutMinutes: 20, extractToolFailures: true,
   };
   write({ ...BASE, consolidate: every });
   assert.deepEqual(loadConfig(env).consolidate, { ...every, agents: null, label: null });
