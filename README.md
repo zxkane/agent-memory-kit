@@ -670,6 +670,31 @@ It is read-only: no network, no model, no lock (it also runs while a consolidati
 
 `--format md`, the default, prints the same as a short summary. The exit code is 0, also with problems, 1 when agent-memory is not enabled on the machine, and 2 for a usage error.
 
+### Review the notes: `consolidate review`
+
+Organize merges and retires notes by itself, but some cases need a person: two notes that say different things about the same setting, a note about something that no longer exists, a note that lost its index line. The review lists such notes, each with its reason, and changes nothing, so that you decide what to merge, retire or fix:
+
+```
+workstation/run.sh consolidate review [--project <name>]... [--global] [--stale-days <n>] [--model-pass] [--format json|md]
+```
+
+Without `--project` or `--global` it reviews `global/` and every project folder. It never writes to the clone, to `consolidate.json` or to the run log, and takes no lock. The fixed checks need no model and no network; their only Git call is one read-only `git log` for the time of each note's last commit. A retired note (`MOVED TO [[…]]`) is not reviewed.
+
+| Kind | What it means |
+|---|---|
+| `missing-file` | `MEMORY.md` links to a file that does not exist. |
+| `unlisted` | A note has no line in `MEMORY.md`, so a session does not see it. |
+| `unresolved-link` | A `[[name]]` or `[[global:name]]` in a note's body names no note (`[[name]]` is looked up in the note's folder and in `global/`; links in code are not read). Claude Code may write a link to a note that does not exist yet, so this one is often harmless. |
+| `same-name` | Two notes of a folder have the same `name` (letter case and spaces at the ends aside). |
+| `similar-description` | Two notes have the same description, word for word with letter case and punctuation aside (at least 3 words), or nearly the same one (at least 6 words each, 80% of their words shared). |
+| `stale-date` | A note whose last commit is older than `--stale-days` days (180 by default, at most 3650) and whose latest date (`YYYY-MM-DD`, in its body) is older than that too. A note that names no date, or has no commit yet, is never listed. |
+| `contradiction` | (model pass) Two notes that cannot both be true now. |
+| `superseded` | (model pass) A note that a later note replaces, named first. |
+
+**The model pass.** `--model-pass` adds the last two kinds. It runs only with `--project` or `--global` (it costs money per scope), with the model, client and limits of the `consolidate` block (`command`, `model`, `env`, `maxTurns`, `maxBudgetUsd`, `timeoutMinutes`), one run per scope with at least two notes (a smaller scope is `skipped`, at no cost). The model gets a copy of the scope's note files in a private folder under `<stateDir>/review/` (mode 700), which is removed afterwards, and writes its answer there as JSON. Only findings of a known kind that name two different notes of the scope are kept; the rest are counted as `dropped`. A reason is cut to one line of 300 characters. A scope's run costs about what an Organize run of it costs: on a scope of 11 notes it took USD 0.07, on one of 106 notes USD 0.20. When the model stops early, writes no answer or a malformed one, the scope's fixed findings stay, its `model.error` says why, and the exit code is 1. SIGINT, SIGTERM or SIGHUP stops the model run, removes the copies and exits with 128 plus the signal's number.
+
+A name or a reason that the secret scan flags is shown as `(withheld)`. `--format json` prints `schemaVersion` (1), `host`, `generatedAt`, `staleDays`, `kinds` (the kinds that were checked), `scopes` (each with `scope`, `notes`, `findings` as `{ scope, file, kind, reason, related }`, where `related` lists the other note of a pair, and `model`: null, or `stopReason`, `costUsd`, `dropped` and `error`), `counts` by kind, `modelPass` (null, or `scopes`, `costUsd`, `dropped`, `failed`) and `problems` (for example a `git log` that failed, after which the stale check is skipped). `--format md`, the default, prints the findings by scope. The exit code is 0, also with findings, 1 when agent-memory is not enabled, a named scope does not exist or a model pass failed, and 2 for a usage error.
+
 ## Bridge to S3 and the agents repository (optional)
 
 The bridge connects the notes clone to the optional Memory API (see "Memory API") in both directions, and runs as a part of the sync. Nothing about it is active until you add a `bridge` block to the configuration; a machine without a valid block makes no AWS request and behaves exactly as before.
