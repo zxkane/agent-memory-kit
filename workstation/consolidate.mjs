@@ -107,7 +107,7 @@ const syncInfo = (s) => ({ ok: s.ok, error: s.error ?? null, committed: s.commit
 // What reached the model of an Extract run: whether the digest was cut, how large it is, and how
 // many qualifying sessions it left out entirely. Passed to the apply step as one argument.
 function conversationOf(digest) {
-  return { truncated: digest.truncated, bytes: Buffer.byteLength(digest.text, 'utf8'), sessionsLeftOut: digest.sessionsLeftOut };
+  return { truncated: digest.truncated, bytes: digest.conversationBytes ?? Buffer.byteLength(digest.text, 'utf8'), sessionsLeftOut: digest.sessionsLeftOut };
 }
 
 function conversationArg(conversation) {
@@ -1770,7 +1770,7 @@ async function driverMain(argv) {
       }
       let digest = null;
       if (opts.kind === 'extract') {
-        digest = await buildDigest({ files: item.files, repoDir: config.repoDir, maxBytes: c.maxTranscriptBytes, since: item.since });
+        digest = await buildDigest({ files: item.files, repoDir: config.repoDir, maxBytes: c.maxTranscriptBytes, since: item.since, toolFailures: c.extractToolFailures });
         if (interrupted) break;
         if (digest.sessions === 0) {
           const res = { outcome: 'no-session', conversation: conversationOf(digest) };

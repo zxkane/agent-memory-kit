@@ -24,7 +24,7 @@ function calendar(value) {
 
 const CONSOLIDATE_KEYS = [
   'command', 'model', 'env', 'extract', 'organize', 'maxProjects', 'maxTranscriptBytes', 'maxTurns', 'maxBudgetUsd',
-  'timeoutMinutes', 'agents', 'label',
+  'timeoutMinutes', 'extractToolFailures', 'agents', 'label',
 ];
 const LABEL_KEYS = [
   'model', 'region', 'endpoint', 'credentials', 'roleArn', 'tokenFile', 'reasoningEffort', 'inputUsdPerMillion',
@@ -155,6 +155,8 @@ function parseConsolidate(block) {
     maxBudgetUsd: typeof budget === 'number' && budget > 0 && budget <= 100 ? budget : undefined,
   };
   for (const [name, value] of Object.entries(fields)) if (value === undefined) return bad(name);
+  const extractToolFailures = block.extractToolFailures ?? true;
+  if (typeof extractToolFailures !== 'boolean') return bad('extractToolFailures');
   const agents = parseAgents(block.agents);
   if (agents.problem !== null) return bad(agents.problem);
   const label = parseLabel(block.label);
@@ -163,7 +165,7 @@ function parseConsolidate(block) {
   return {
     value: {
       command, model, env: { ...env }, extract, organize, maxProjects, maxTranscriptBytes, maxTurns,
-      maxBudgetUsd, timeoutMinutes, agents: agents.value, label: label.value,
+      maxBudgetUsd, timeoutMinutes, extractToolFailures, agents: agents.value, label: label.value,
     },
     problem: null,
   };

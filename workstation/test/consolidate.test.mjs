@@ -3882,3 +3882,32 @@ test('label --agents: usage errors, missing blocks and an unknown agent', (t) =>
   assert.doesNotMatch(r.stdout, /^label/m);
   assert.deepEqual([...f.requests(), ...noAgents.requests(), ...noLabel.requests()], []);
 });
+
+test('TC-FAIL-E2E: a dry run of Extract gives the model the section of repeated tool failures, unless it is switched off', (t) => {
+  const f = extractFixture(t);
+  const at = (min) => new Date(Date.now() - (60 - min) * 60000).toISOString();
+  const records = [{ type: 'user', promptSource: 'typed', timestamp: at(0), message: { role: 'user', content: 'FAILURE-RUN-PHRASE push it' } }];
+  for (let i = 0; i < 3; i++) {
+    records.push(
+      { type: 'assistant', timestamp: at(1 + i), message: { role: 'assistant', content: [{ type: 'tool_use', id: `f${i}`, name: 'Bash', input: { command: `cd /x && git push ${i}` } }] } },
+      { type: 'user', timestamp: at(1 + i), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `f${i}`, is_error: true, content: 'BLOCKED - Unable to verify the target repository' }] } },
+    );
+  }
+  records.push(
+    { type: 'assistant', timestamp: at(10), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'ok', name: 'Bash', input: { command: 'git -C /x push origin b:b' } }] } },
+    { type: 'user', timestamp: at(10), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'ok', content: 'done' }] } },
+  );
+  const dir = join(f.claudeDir, 'projects', '-work-p');
+  writeFileSync(join(dir, 'f4117ae5-failures.jsonl'), records.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  let r = f.run('extract', '--project', 'p', '--dry-run');
+  assert.equal(r.status, 0, r.stderr);
+  const digest = f.calls().at(-1).digest;
+  assert.match(digest, /FAILURE-RUN-PHRASE/);
+  assert.match(digest, /^=== Repeated tool failures: a tool that failed 3 or more times in a row in a session ===\nClaude Code session f4117ae5 \(.+\): Bash failed 3 times; first error: BLOCKED - Unable to verify the target repository; then this worked: git -C \/x push origin b:b\n\n$/m);
+  f.setConfig({ extractToolFailures: false });
+  r = f.run('extract', '--project', 'p', '--dry-run');
+  assert.equal(r.status, 0, r.stderr);
+  const off = f.calls().at(-1).digest;
+  assert.doesNotMatch(off, /Repeated tool failures/);
+  assert.equal(digest.slice(0, off.length), off);
+});
