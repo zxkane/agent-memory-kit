@@ -29,7 +29,10 @@ export const WITHHELD = '(withheld)';
 
 const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const text = (buf) => buf.toString('utf8');
-const safe = (value) => (scanText(String(value)).length > 0 ? WITHHELD : String(value));
+// Control characters (an escape sequence would act on the terminal) and bidirectional overrides
+// (they reorder what is shown) become `?`.
+const UNSAFE_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const safe = (value) => (scanText(String(value)).length > 0 ? WITHHELD : String(value).replace(UNSAFE_RE, '?'));
 
 // `[[name]]` or `[[global:name]]`; a name written with `.md` names the same note.
 const LINK_RE = /\[\[(?:(global):)?([^\]\n|]{1,200})\]\]/g;

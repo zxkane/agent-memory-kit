@@ -98,6 +98,14 @@ test('reviewScope: a name that looks like a credential is withheld', () => {
   assert.ok(!JSON.stringify(found).includes(secret));
 });
 
+test('reviewScope and parseModelAnswer: control characters and bidirectional overrides are not printed', () => {
+  const scope = files({ 'MEMORY.md': indexOf('a.md'), 'a.md': note('a', 'About a', 'See [[x\u001b[31my]] and [[\u202egnp.exe]].') });
+  const reasons = reviewScope({ scope: 'p', files: scope, globalFiles: new Map(), now: NOW }).map((f) => f.reason);
+  assert.deepEqual(reasons, ['[[x?[31my]] names no note', '[[?gnp.exe]] names no note']);
+  const answer = JSON.stringify({ findings: [{ kind: 'contradiction', files: ['a.md', 'b.md'], reason: 'red \u001b[31mtext\u0007' }] });
+  assert.equal(parseModelAnswer(answer, { scope: 'p', names: new Set(['a.md', 'b.md']) }).findings[0].reason, 'red ?[31mtext?');
+});
+
 // TC-REVIEW-003: the model pass's answer.
 test('parseModelAnswer: keeps findings of real files and known kinds, drops the rest', () => {
   const names = new Set(['a.md', 'b.md', 'c.md']);
