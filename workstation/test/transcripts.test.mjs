@@ -944,12 +944,16 @@ test('TC-FAIL-003: credential-shaped parts without a fixed form are scrubbed fro
     ['curl -H "x: bearer zzzzzz" u', 'curl -H "x: bearer [redacted]" u'],
     ['tool --password hunter2 --token=xyz1', 'tool --password [redacted] --token=[redacted]'],
     ['git -C /x push origin a:b', 'git -C /x push origin a:b'],
+    // A key block given to a variable: the scan sees its BEGIN line before the scrub could cut it.
+    [`DEPLOY_KEY=${'-----BEGIN'} RSA PRIVATE KEY----- MIIEowIBAAKCAQEA7 -----END RSA PRIVATE KEY-----`, '[redacted]'],
   ];
   for (const [input, shown] of cases) {
     const file = join(tempDir(t), 's.jsonl');
     failingSession(file, { error: `failed: ${input}`, worked: { command: input } });
     const d = await buildDigest({ files: claude(file), repoDir: REPO, maxBytes: 100000, toolFailures: true });
-    assert.ok(d.text.includes(`first error: failed: ${shown}; then this worked: ${shown}\n`), `${input}\n${d.text}`);
+    const error = shown === '[redacted]' ? shown : `failed: ${shown}`;
+    assert.ok(d.text.includes(`first error: ${error}; then this worked: ${shown}\n`), `${input}\n${d.text}`);
+    assert.ok(!d.text.includes('MIIE'));
   }
 });
 

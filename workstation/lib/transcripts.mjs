@@ -433,7 +433,8 @@ const SCRUBS = [
   [/(--?(?:password|passwd|token|secret|api-?key|access-?key)[= ])("[^"]*"|'[^']*'|\S+)/gi, '$1[redacted]'],
 ];
 const scrub = (text) => SCRUBS.reduce((t, [re, to]) => t.replace(re, to), text);
-const shownText = (text, limit) => cut(redact(scrub(oneLine(text))), limit);
+// The secret scan sees the text as it was (a scrub could break a key block's BEGIN line), then the scrub.
+const shownText = (text, limit) => cut(scrub(redact(oneLine(text))), limit);
 function failuresSection(sessions) {
   const lines = [];
   let used = bytes(FAILURES_HEADING) + 1;
