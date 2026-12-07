@@ -418,9 +418,22 @@ export const FAILURES_MAX_BYTES = 8000;
 export const FAILURES_HEADING = `=== Repeated tool failures: a tool that failed ${FAILURE_RUN_MIN} or more times in a row in a session ===\n`;
 
 // The section of repeated tool failures: one line per run, newest session first, each error and
-// input redacted as the conversation text is and then cut; lines that no longer fit
+// input scrubbed of credential-shaped parts, redacted as the conversation text is and then cut; lines that no longer fit
 // FAILURES_MAX_BYTES (with the heading and the closing blank line) are left out.
 const oneLine = (text) => text.replace(/\s+/g, ' ').trim();
+// Credential-shaped parts of a command or an error that the secret scan may not know, because the
+// value has no fixed form: an assignment to a name that says key, token, password or secret, the
+// user and password in a URL, an Authorization or Bearer value, and the value of a password,
+// token, secret or API key option.
+const SCRUBS = [
+  [/\b([A-Za-z_][A-Za-z0-9_]*(?:KEY|TOKEN|PASS|PASSWD|PASSWORD|SECRET|CREDENTIALS?)[A-Za-z0-9_]*)=("[^"]*"|'[^']*'|\S+)/gi, '$1=[redacted]'],
+  [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1[redacted]@'],
+  [/\b(authorization:\s*)(?:(?:bearer|basic|token)\s+)?[^\s"']+/gi, '$1[redacted]'],
+  [/\b(bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[redacted]'],
+  [/(--?(?:password|passwd|token|secret|api-?key|access-?key)[= ])("[^"]*"|'[^']*'|\S+)/gi, '$1[redacted]'],
+];
+const scrub = (text) => SCRUBS.reduce((t, [re, to]) => t.replace(re, to), text);
+const shownText = (text, limit) => cut(redact(scrub(oneLine(text))), limit);
 function failuresSection(sessions) {
   const lines = [];
   let used = bytes(FAILURES_HEADING) + 1;
@@ -428,8 +441,8 @@ function failuresSection(sessions) {
   for (const { entry, session } of sessions) {
     for (const run of session.failureRuns ?? []) {
       total += 1;
-      const worked = run.worked === null ? 'no later call of it worked' : `then this worked: ${cut(redact(oneLine(run.worked)), FAILURE_INPUT_CHARS)}`;
-      const line = `${TOOL_NAMES[entry.tool]} session ${sessionLabel(entry.tool, entry.file)}${run.at ? ` (${run.at})` : ''}: ${run.tool} failed ${run.failures} times; first error: ${cut(redact(oneLine(run.error)), FAILURE_ERROR_CHARS)}; ${worked}\n`;
+      const worked = run.worked === null ? 'no later call of it worked' : `then this worked: ${shownText(run.worked, FAILURE_INPUT_CHARS)}`;
+      const line = `${TOOL_NAMES[entry.tool]} session ${sessionLabel(entry.tool, entry.file)}${run.at ? ` (${run.at})` : ''}: ${run.tool} failed ${run.failures} times; first error: ${shownText(run.error, FAILURE_ERROR_CHARS)}; ${worked}\n`;
       if (used + bytes(line) > FAILURES_MAX_BYTES) continue;
       used += bytes(line);
       lines.push(line);

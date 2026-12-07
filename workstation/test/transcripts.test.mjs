@@ -929,10 +929,28 @@ test('TC-FAIL-004: switched off, or past its own room, the section never changes
 test('TC-FAIL-003: a secret is redacted before the input is cut, so no part of it reaches the digest', async (t) => {
   const token = `ghp_${'a1B2'.repeat(9)}`;
   const file = join(tempDir(t), 's.jsonl');
-  failingSession(file, { error: `${'e'.repeat(190)} ${token}`, worked: { command: `${'x'.repeat(280)} GITHUB_TOKEN=${token}` } });
+  failingSession(file, { error: `${'e'.repeat(190)} ${token}`, worked: { command: `${'x'.repeat(280)} ${token}` } });
   const d = await buildDigest({ files: claude(file), repoDir: REPO, maxBytes: 100000, toolFailures: true });
   assert.ok(!d.text.includes('ghp_') && !d.text.includes('a1B2'), d.text);
   assert.match(d.text, /first error: \[redacted\]; then this worked: \[redacted\]$/m);
+});
+
+test('TC-FAIL-003: credential-shaped parts without a fixed form are scrubbed from errors and inputs', async (t) => {
+  const cases = [
+    ['MY_API_TOKEN=s3cr3tvalue42 deploy', 'MY_API_TOKEN=[redacted] deploy'],
+    ['db_password="pa ss" psql', 'db_password=[redacted] psql'],
+    ['git clone https://user:hunter2@example.com/r.git', 'git clone https://[redacted]@example.com/r.git'],
+    ["curl -H 'Authorization: Bearer abc.def' https://example.com", "curl -H 'Authorization: [redacted]' https://example.com"],
+    ['curl -H "x: bearer zzzzzz" u', 'curl -H "x: bearer [redacted]" u'],
+    ['tool --password hunter2 --token=xyz1', 'tool --password [redacted] --token=[redacted]'],
+    ['git -C /x push origin a:b', 'git -C /x push origin a:b'],
+  ];
+  for (const [input, shown] of cases) {
+    const file = join(tempDir(t), 's.jsonl');
+    failingSession(file, { error: `failed: ${input}`, worked: { command: input } });
+    const d = await buildDigest({ files: claude(file), repoDir: REPO, maxBytes: 100000, toolFailures: true });
+    assert.ok(d.text.includes(`first error: failed: ${shown}; then this worked: ${shown}\n`), `${input}\n${d.text}`);
+  }
 });
 
 test('a session keeps its newest failure runs, so a window late in a long session still sees its own', async (t) => {
