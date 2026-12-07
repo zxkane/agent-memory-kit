@@ -56,9 +56,10 @@ function datesIn(str) {
   return out;
 }
 
+// Counted in distinct words, so that a description that repeats one word is not long enough.
 function similar(a, b) {
-  if (a.length < SIMILAR_MIN_WORDS || b.length < SIMILAR_MIN_WORDS) return false;
   const [sa, sb] = [new Set(a), new Set(b)];
+  if (sa.size < SIMILAR_MIN_WORDS || sb.size < SIMILAR_MIN_WORDS) return false;
   let shared = 0;
   for (const w of sa) if (sb.has(w)) shared += 1;
   return shared / new Set([...sa, ...sb]).size >= SIMILAR_SHARE;

@@ -69,6 +69,11 @@ test('reviewScope: the same name, the same and nearly the same description', () 
     'MEMORY.md': indexOf('a.md', 'b.md', 'c.md', 'd.md'),
     'a.md': note('a', 'Node 24 setup'), 'b.md': note('b', 'Node 22 setup'), 'c.md': note('c', 'Issue'), 'd.md': note('d', 'issue'),
   });
+  // Six words but one distinct word is not long enough to be "nearly the same".
+  const repeated = files({
+    'MEMORY.md': indexOf('a.md', 'b.md'), 'a.md': note('a', 'fix fix fix fix fix fix'), 'b.md': note('b', 'fix fix fix fix fix fix again'),
+  });
+  assert.deepEqual(reviewScope({ scope: 'p', files: repeated, globalFiles: new Map(), now: NOW }), []);
   assert.deepEqual(reviewScope({ scope: 'p', files: short, globalFiles: new Map(), now: NOW }), []);
 });
 
