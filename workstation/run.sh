@@ -66,13 +66,17 @@ case "$mode" in
     consolidate)
         # A step writes into the clone and runs only through consolidate-step, under the sync lock.
         if [[ "${2:-}" == --step* ]]; then
-            printf '%s\n' 'usage: run.sh consolidate extract|organize|label|report [options]' >&2
+            printf '%s\n' 'usage: run.sh consolidate extract|organize|label|report|review [options]' >&2
             exit 2
         fi
         require_node
         # The report only reads: it takes no lock, so it also runs while a consolidation or a sync does.
         if [[ "${2:-}" == report ]]; then
             exec "$node_path" "$root/consolidate-report.mjs" "${@:3}"
+        fi
+        # The review writes nothing to the clone either (its model pass works on a copy).
+        if [[ "${2:-}" == review ]]; then
+            exec "$node_path" "$root/consolidate-review.mjs" "${@:3}"
         fi
         take_consolidate_lock
         if ! flock -n 8; then
@@ -110,7 +114,7 @@ case "$mode" in
         exec "$node_path" "$root/bridge-run.mjs" "${@:2}"
         ;;
     *)
-        printf '%s\n' 'usage: run.sh session-start [claude|codex|kiro] | pre-write | sync | migrate | consolidate extract|organize|label|report [options] | canary | bridge [--time-limit <seconds>]' >&2
+        printf '%s\n' 'usage: run.sh session-start [claude|codex|kiro] | pre-write | sync | migrate | consolidate extract|organize|label|report|review [options] | canary | bridge [--time-limit <seconds>]' >&2
         exit 2
         ;;
 esac
