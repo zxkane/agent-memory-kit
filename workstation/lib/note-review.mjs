@@ -67,6 +67,14 @@ function similar(a, b) {
 
 const dayOf = (t) => new Date(t).toISOString().slice(0, 10);
 
+// The scope's note names a note's body links to, as `](name.md)` or `[[name]]`, outside code.
+function localLinks(note) {
+  const body = bodyOf(note).replace(FENCE_RE, '').replace(SPAN_RE, '');
+  const out = indexRefs(body);
+  for (const m of body.matchAll(LINK_RE)) if (!m[1]) out.add(noteName(m[2].trim()));
+  return out;
+}
+
 // The fixed checks of one scope. `files`: the scope's note files (name to bytes, as noteFiles reads
 // them); `globalFiles`: global/'s, for a link to `[[global:name]]` (the same map for global/
 // itself); `lastChanged`: a file's last commit time (ISO) by name, absent for a file without one;
@@ -83,8 +91,15 @@ export function reviewScope({ scope, files, globalFiles, lastChanged = new Map()
   for (const ref of [...refs].sort(byName)) {
     if (!files.has(ref)) add('missing-file', ref, `${INDEX} links to a file that does not exist`);
   }
+  // A note that a listed note links to is found from the index too: a session may keep a long
+  // index short by moving lines into a sub-index note that the index lists. One level only.
+  const reached = new Set(refs);
+  for (const ref of refs) {
+    const buf = files.get(ref);
+    if (buf && ref !== INDEX) for (const name of localLinks(text(buf))) reached.add(name);
+  }
   for (const [name] of notes) {
-    if (!refs.has(name)) add('unlisted', name, `no line in ${INDEX}`);
+    if (!reached.has(name)) add('unlisted', name, `no line in ${INDEX} or in a note it lists`);
   }
   for (const [name, buf] of notes) {
     const body = bodyOf(text(buf)).replace(FENCE_RE, '').replace(SPAN_RE, '');

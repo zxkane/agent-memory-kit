@@ -684,7 +684,7 @@ Without `--project` or `--global` it reviews `global/` and every project folder.
 | Kind | What it means |
 |---|---|
 | `missing-file` | `MEMORY.md` links to a file that does not exist. |
-| `unlisted` | A note has no line in `MEMORY.md`, so a session does not see it. |
+| `unlisted` | A note has no line in `MEMORY.md` and no link from a note that `MEMORY.md` lists (a sub-index, as a session may write to keep a long index short), so a session does not find it. Links two notes away do not count. |
 | `unresolved-link` | A `[[name]]` or `[[global:name]]` in a note's body names no note (`[[name]]` is looked up in the note's folder and in `global/`; links in code are not read). Claude Code may write a link to a note that does not exist yet, so this one is often harmless. |
 | `same-name` | Two notes of a folder have the same `name` (letter case and spaces at the ends aside). |
 | `similar-description` | Two notes have the same description, word for word with letter case and punctuation aside (at least 3 words), or nearly the same one (at least 6 words each, 80% of their words shared). |
