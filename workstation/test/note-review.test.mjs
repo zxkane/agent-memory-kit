@@ -50,6 +50,26 @@ test('reviewScope: a missing file, an unlisted note and a link to no note', () =
   assert.ok(found.every((f) => f.scope === 'p'));
 });
 
+test('reviewScope: a note linked from a listed note is not unlisted, one level only', () => {
+  const scope = files({
+    'MEMORY.md': indexOf('sub.md'),
+    'sub.md': note('sub', 'A sub-index', '- [One](one.md) — the first\n- see [[two]] and [[global:far]]\n- `[[in-code]]` and [Three](three.md)\n```\n[[fenced]]\n```'),
+    'far.md': note('far', 'Same name as a global note'),
+    'fenced.md': note('fenced', 'Named only in a fenced block'),
+    'one.md': note('one', 'Listed by the sub-index', 'See [[deep]].'),
+    'two.md': note('two', 'Linked by the sub-index'),
+    'three.md': note('three', 'Also listed by the sub-index'),
+    'deep.md': note('deep', 'Linked only from a note two levels down'),
+    'in-code.md': note('in-code', 'Named only inside code'),
+    'alone.md': note('alone', 'Linked from nowhere'),
+  });
+  const found = reviewScope({ scope: 'p', files: scope, globalFiles: files({ 'far.md': note('far', 'A global note') }), now: NOW });
+  assert.deepEqual(kinds(found), [
+    ['unlisted', 'alone.md'], ['unlisted', 'deep.md'], ['unlisted', 'far.md'], ['unlisted', 'fenced.md'], ['unlisted', 'in-code.md'],
+  ]);
+  assert.equal(found[0].reason, 'no line in MEMORY.md or in a note it lists');
+});
+
 test('reviewScope: the same name, the same and nearly the same description', () => {
   const scope = files({
     'MEMORY.md': indexOf('a.md', 'b.md', 'c.md', 'd.md', 'e.md', 'f.md'),
